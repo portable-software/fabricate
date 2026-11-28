@@ -69,7 +69,16 @@ typedef uint_fast8_t VMCallFlags;
 enum {
 	VMCALL_SILENT = 1U << 0, // Output will be discarded, use isRetTruthy instead
 };
-typedef bool (*VMCall)(VM*, VMCallFlags, size_t argc, VMObjID* argv, void* ctx, VMObjID* ret, int* isRetTruthy, CharBuf* err);
+typedef unsigned VMCallRet;
+enum {
+	VMCALLRET_OK,
+	VMCALLRET_TRUTHY,
+	VMCALLRET_FALSY,
+	VMCALLRET_RAISE,
+	VMCALLRET_ERROR,
+	VMCALLRET_FATAL
+};
+typedef VMCallRet (*VMCall)(VM*, VMCallFlags, size_t argc, VMObjID* argv, void* ctx, VMObjID* ret, CharBuf* err);
 
 typedef enum { // TODO: Reorder for cache reasons
 	VMOP_EXIT,    // Exit VM
@@ -90,7 +99,7 @@ typedef enum { // TODO: Reorder for cache reasons
 	VMOP_INDEX,   // Use the top stack elem (must be str) to index the elem under it
 	VMOP_LEN,     // Get the length of the current object
 	VMOP_SETVAR,  // Set a variable
-	VMOP_SETELEM, // Set an array element in a variable and use the top stack elem
+	VMOP_SETELEM, // Set an array element in a variable using elems in the current frame as indices
 	VMOP_CALL,    // Call an external function
 	VMOP_RAISE,   // Raise an exception
 	VMOP_SETSRC,  // Set source code info
@@ -264,7 +273,5 @@ VMObjID VMGetVar(const VM*, const char* name, uint32_t nameCrc);
 
 bool VMPush(VM*, VMPushFlags, VMObjID);
 VMObjID VMPop(VM*);
-
-void VMRaise(VM*);
 
 #endif
