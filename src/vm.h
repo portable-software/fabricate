@@ -75,10 +75,9 @@ enum {
 	VMCALLRET_TRUTHY,
 	VMCALLRET_FALSY,
 	VMCALLRET_RAISE,
-	VMCALLRET_ERROR,
 	VMCALLRET_FATAL
 };
-typedef VMCallRet (*VMCall)(VM*, VMCallFlags, size_t argc, VMObjID* argv, void* ctx, VMObjID* ret, CharBuf* err);
+typedef VMCallRet (*VMCall)(VM*, VMCallFlags, size_t argc, VMObjID* argv, void* ctx, VMObjID* ret);
 
 typedef enum { // TODO: Reorder for cache reasons
 	VMOP_EXIT,    // Exit VM
@@ -105,9 +104,8 @@ typedef enum { // TODO: Reorder for cache reasons
 	VMOP_SETSRC,  // Set source code info
 } VMOpCode;
 typedef struct {
-	uint_fast16_t code : 8;
-	uint_fast16_t arrCat : 1; // For CAT
-	uint_fast16_t append : 1; // For SETVAR and SETELEM
+	uint_fast8_t code : 8;
+	uint_fast8_t flags; // For CAT, VMCatObjFlags; for SETVAR and SETELEM, VMSetVarFlags
 	union {
 		struct {
 			VMScopeFlags flags;
@@ -154,7 +152,8 @@ typedef enum {
 	VMOBJ_STR,
 	VMOBJ_ARR,
 	VMOBJ_STREAM,
-	VMOBJ_COW
+	VMOBJ_COW,
+	VMOBJ__LAST = VMOBJ_COW
 } VMObjType;
 typedef struct {
 	VMObjID objId;
@@ -208,8 +207,10 @@ typedef struct {
 typedef struct VMLIST(VMVar, var) VMVarList;
 typedef uint_fast8_t VMSetVarFlags;
 enum {
-	VMSETVAR_LOCAL = (1U << 0), // If creating, create as local
-	VMSETVAR_XFER  = (1U << 1)  // Transfer ownership of object
+	VMSETVAR_LOCAL  = (1U << 0), // If creating, create as local
+	VMSETVAR_APPEND = (1U << 1), // Append (+=)
+	VMSETVAR_COND   = (1U << 1), // Conditional (?=)
+	VMSETVAR_XFER   = (1U << 3)  // Transfer ownership of object
 };
 
 typedef uint_fast8_t VMPushFlags;
@@ -255,23 +256,28 @@ bool VMPushScope(VM*, VMScopeFlags, const VMScopeParams*);
 bool VMPopScope(VM*);
 
 VMObjID VMNewObj(VM*, VMObjType, ...);
+#define VMNewObjFromStrLit(V, S) VMNewObj((V), VMOBJ_STR, VMOBJSTRSTOR_STATIC, ("" S), sizeof(S) - 1)
+#define VMNewObjFromDupStrLit(V, S) VMNewObj((V), VMOBJ_STR, VMOBJSTRSTOR_DUP, ("" S), sizeof(S) - 1)
 #define VMDelObj VMDecObjRef
 void VMIncObjRef(VM*, VMObjID);
-bool VMDecObjRef(VM*, VMObjID);
+void VMDecObjRef(VM*, VMObjID);
 bool VMCatObj(VM*, VMCatObjFlags, VMObjID dest, VMObjID src);
 bool VMCatStrToObj(VM*, VMCatObjFlags, VMObjID, VMObjStrStorType, const char* str, size_t len);
-#define VMCatStrLitToObj(V, F, I, S, L) VMCatStrToObj((V), (F), (I), VMOBJSTRSTOR_STATIC, ("" S), sizeof(S) - 1)
+#define VMCatStrLitToObj(V, F, I, S) VMCatStrToObj((V), (F), (I), VMOBJSTRSTOR_STATIC, ("" S), sizeof(S) - 1)
 VMObjID VMDupObj(VM*, VMObjID);
 bool VMViewObj(VM*, VMViewObjFlags, VMObjID, VMObj*);
 VMObjType VMGetRealObjType(const VM*, VMObjID);
 bool VMIsObjTruthy(VM*, VMObjID);
 bool VMCollapseObj(VM*, VMObjID);
 
-bool VMSetVar(VM*, VMSetVarFlags, const char* name, uint32_t nameCrc, VMObjID);
-bool VMDelVar(VM*, const char* name, uint32_t nameCrc);
+VMObjID VMSetVar(VM*, VMSetVarFlags, const char* name, uint32_t nameCrc, VMObjID);
+void VMDelVar(VM*, const char* name, uint32_t nameCrc);
 VMObjID VMGetVar(const VM*, const char* name, uint32_t nameCrc);
 
 bool VMPush(VM*, VMPushFlags, VMObjID);
+bool VMPushMulti(VM*, VMPushFlags, size_t ct, const VMObjID*);
 VMObjID VMPop(VM*);
+
+bool VMRaise(VM*, VMPushFlags, size_t ct, const VMObjID*);
 
 #endif
