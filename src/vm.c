@@ -8,6 +8,7 @@
 
 static inline void FreeObj(VMObj*);
 static inline void LinkCoWObj(VM*, VMObjID, VMObjID target);
+static inline void LinkCoWObjEx(VM*, VMObjID, VMObjID target);
 static inline bool UnCoWObj(VM*, VMObj*);
 static inline void UnlinkCoWObj(VM*, VMObj*);
 //static inline bool InvalObjCoWRefs(VM*, VMObj*);
@@ -188,7 +189,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				push_null:
 				objId = VMNewObj(vm, VMOBJ_NULL);
 				push:
-				if (objId == VMOBJ_INVAL) goto fatal;
+				if (objId == VMOBJID_INVAL) goto fatal;
 				push_noCheck:
 				VLB_ADD(vm->stack, objId, 2, 1, goto fatal;);
 			} break;
@@ -199,7 +200,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 			}
 			case VMOP_VAR: {
 				objId = VMGetVar(vm, prog->strTbl + op->opnds.var.nameOff, op->opnds.var.nameCrc);
-				if (objId == VMOBJ_INVAL) goto push_null;
+				if (objId == VMOBJID_INVAL) goto push_null;
 				objId = VMDupObj(vm, objId);
 				goto push;
 			}
@@ -223,11 +224,11 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				size_t argc = scope->argc;
 				size_t argv = scope->argv;
 				objId = VMNewObj(vm, VMOBJ_ARR, argc);
-				if (objId == VMOBJ_INVAL) goto fatal;
+				if (objId == VMOBJID_INVAL) goto fatal;
 				VMObj* arr = &vm->objs.data[objId].obj;
 				for (size_t i = 1; i < argc; ++i) {
 					VMObjID dupObjId = VMDupObj(vm, vm->stack.data[argv + i]);
-					if (dupObjId == VMOBJ_INVAL) goto fatal;
+					if (dupObjId == VMOBJID_INVAL) goto fatal;
 					arr->data.arr.elems.data[i] = dupObjId;
 				}
 				goto push_noCheck;
@@ -236,7 +237,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				size_t frame = scope->frame;
 				size_t frameLen = vm->stack.len - frame;
 				objId = VMNewObj(vm, VMOBJ_ARR, frameLen);
-				if (objId == VMOBJ_INVAL) goto fatal;
+				if (objId == VMOBJID_INVAL) goto fatal;
 				VMObj* arr = &vm->objs.data[objId].obj;
 				for (size_t i = 0; i < frameLen; ++i) {
 					arr->data.arr.elems.data[i] = vm->stack.data[frame + i];
@@ -256,7 +257,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				VLB_EXPANDBY(vm->stack, arr.data.arr.elems.len - 1, 2, 1, goto fatal;);
 				for (size_t i = 0; i < arr.data.arr.elems.len; ++i) {
 					VMObjID dupObjId = VMDupObj(vm, arr.data.arr.elems.data[i]);
-					if (dupObjId == VMOBJ_INVAL) goto fatal;
+					if (dupObjId == VMOBJID_INVAL) goto fatal;
 					vm->stack.data[stackTop + i] = dupObjId;
 				}
 				VMDelObj(vm, objId);
@@ -324,7 +325,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 						newObjId = VMNewObj(vm, VMOBJ_STR, -1);
 					}
 				}
-				if (newObjId == VMOBJ_INVAL) goto fatal;
+				if (newObjId == VMOBJID_INVAL) goto fatal;
 				vm->stack.data[stackTop] = newObjId;
 				VMDelObj(vm, objId);
 				VMDelObj(vm, strObjId);
@@ -354,7 +355,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				VMDelObj(vm, objId);
 				objId = VMNewObj(vm, VMOBJ_STR, VMOBJSTRSTOR_DUP, lenStr, (size_t)len);
 				len_put:
-				if (objId == VMOBJ_INVAL) goto fatal;
+				if (objId == VMOBJID_INVAL) goto fatal;
 				vm->stack.data[stackTop] = objId;
 			} break;
 			case VMOP_SETVAR: {
@@ -363,7 +364,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 					prog->strTbl + op->opnds.setVar.nameOff, op->opnds.setVar.nameCrc,
 					vm->stack.data[--vm->stack.len]
 				);
-				if (objId == VMOBJ_INVAL) goto fatal;
+				if (objId == VMOBJID_INVAL) goto fatal;
 				scope->isLastOutTruthy = VMIsObjTruthy(vm, objId);
 			} break;
 			case VMOP_SETELEM: {
@@ -405,6 +406,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 					VMObj* obj = &vm->objs.data[objId].obj;
 					VMDelObj(vm, obj->data.arr.elems.data[idx.start]);
 					obj->data.arr.elems.data[idx.start] = vm->stack.data[--vm->stack.len];
+					InvalObjCoWRefsWRange(vm, obj, idx.start, idx.start);
 					break;
 				}
 
@@ -425,8 +427,8 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				size_t frame = scope->frame;
 				size_t frameLen = vm->stack.len - frame;
 				VMCallFlags flags = 0;
-				if (scope->out == VMOBJ_INVAL) flags |= VMCALL_SILENT;
-				VMObjID retObjId = VMOBJ_INVAL;
+				if (scope->out == VMOBJID_INVAL) flags |= VMCALL_SILENT;
+				VMObjID retObjId = VMOBJID_INVAL;
 				VMCallRet retCode = op->opnds.call.ptr(
 					vm, flags,
 					frameLen, vm->stack.data + frame,
@@ -435,7 +437,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				);
 				switch (retCode) {
 					case VMCALLRET_OK:
-						if (retObjId != VMOBJ_INVAL) {
+						if (retObjId != VMOBJID_INVAL) {
 							scope->isLastOutTruthy = VMIsObjTruthy(vm, retObjId);
 							goto call_validRet;
 						}
@@ -445,9 +447,9 @@ bool ExecVM(VM* vm, CharBuf* err) {
 					case VMCALLRET_RAISE: goto raise;
 					case VMCALLRET_FATAL: goto fatal;
 				}
-				if (retObjId != VMOBJ_INVAL) {
+				if (retObjId != VMOBJID_INVAL) {
 					call_validRet:
-					if (scope->out != VMOBJ_INVAL) {
+					if (scope->out != VMOBJID_INVAL) {
 						if (!VMCatObj(vm, (scope->wroteToOut) ? VMCATOBJ_ARRCAT : 0, scope->out, retObjId)) goto fatal;
 						scope->wroteToOut = 1;
 					}
@@ -476,7 +478,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 	goto raise;
 	excNotIdxbl:
 	excObjIds[0] = VMNewObjFromStrLit(vm, "NOTIDXBL");
-	if ((excObjIds[1] = VMNewObjFromDupStrLit(vm, "Object of type ")) == VMOBJ_INVAL) goto fatal;
+	if ((excObjIds[1] = VMNewObjFromDupStrLit(vm, "Object of type ")) == VMOBJID_INVAL) goto fatal;
 	{
 		const char* const str = typeNames[VMGetRealObjType(vm, objId)];
 		const size_t len = strlen(str);
@@ -507,12 +509,12 @@ VM* NewVM(VM* fallback, void* ctx, const VMProg* prog) {
 	scope->prog = prog;
 	scope->pc = 0;
 	scope->frame = 0;
-	scope->out = VMOBJ_INVAL;
+	scope->out = VMOBJID_INVAL;
 	VLB_ZINIT(scope->localVars);
 	scope->localVars.firstFree = -1;
 	scope->argc = 0;
 	scope->argv = 0;
-	scope->excLblId = VMLBL_INVAL;
+	scope->excLblId = VMLBLID_INVAL;
 	scope->srcId = -1;
 
 	return vm;
@@ -552,10 +554,10 @@ bool VMPushScope(VM* vm, VMScopeFlags flags, const VMScopeParams* params) {
 	} else {
 		scope->isLastOutTruthy = 0;
 		if (!(flags & VMSCOPE_OUTPUT)) {
-			scope->out = VMOBJ_INVAL;
+			scope->out = VMOBJID_INVAL;
 		} else {
 			VMObjID out = VMNewObj(vm, VMOBJ_NULL);
-			if (out == VMOBJ_INVAL) return false;
+			if (out == VMOBJID_INVAL) return false;
 			scope->out = out;
 		}
 	}
@@ -573,7 +575,7 @@ bool VMPushScope(VM* vm, VMScopeFlags flags, const VMScopeParams* params) {
 		scope->argv = prevScope->frame;
 	}
 	scope->excLblId = (!(flags & VMSCOPE_EXC)) ? prevScope->excLblId : params->excLblId;
-	scope->resumeLabelId = (!(flags & VMSCOPE_RESUME)) ? VMLBL_INVAL : params->resumeLabelId;
+	scope->resumeLabelId = (!(flags & VMSCOPE_RESUME)) ? VMLBLID_INVAL : params->resumeLabelId;
 	scope->srcId = prevScope->srcId;
 
 	return true;
@@ -606,7 +608,7 @@ bool VMPopScope(VM* vm) {
 		VMObjID outObjId = scope->out;
 		if (scope->flags & VMSCOPE_COLLAPSE) {
 			VMObjID collObjId = VMCollapseObj(vm, outObjId);
-			if (collObjId == VMOBJ_INVAL) return false;
+			if (collObjId == VMOBJID_INVAL) return false;
 			VMDelObj(vm, outObjId);
 			outObjId = collObjId;
 		}
@@ -693,7 +695,7 @@ VMObjID VMSetVar(VM* vm, VMSetVarFlags flags, const char* name, uint32_t nameCrc
 		}
 		catObjId = var->objId;
 		finishAppend:
-		if (!VMCatObj(vm, (!(flags & VMSETVAR_XFER)) ? 0 : VMCATOBJ_XFER, catObjId, objId)) return VMOBJ_INVAL;
+		if (!VMCatObj(vm, (!(flags & VMSETVAR_XFER)) ? 0 : VMCATOBJ_XFER, catObjId, objId)) return VMOBJID_INVAL;
 		return catObjId;
 	}
 	varList = (!(flags & VMSETVAR_LOCAL)) ? &vm->vars : &vm->scopes.data[vm->scopes.len - 1].localVars;
@@ -703,16 +705,16 @@ VMObjID VMSetVar(VM* vm, VMSetVarFlags flags, const char* name, uint32_t nameCrc
 		varList->firstFree = varList->data[varId].nextFree;
 	} else {
 		varId = varList->len;
-		VMLIST_NEXTPTR(*varList, var, var, 2, 1, return VMOBJ_INVAL;);
+		VMLIST_NEXTPTR(*varList, var, var, 2, 1, return VMOBJID_INVAL;);
 	}
 	char* dupName = DupStr(name);
-	if (!dupName) return VMOBJ_INVAL;
+	if (!dupName) return VMOBJID_INVAL;
 	var->name = dupName;
 	var->nameCrc = nameCrc;
 	if (!(flags & VMSETVAR_APPEND)) goto finishSet;
 	catObjId = VMNewObj(vm, VMOBJ_NULL);
-	if (catObjId != VMOBJ_INVAL) goto finishAppend;
-	return VMOBJ_INVAL;
+	if (catObjId != VMOBJID_INVAL) goto finishAppend;
+	return VMOBJID_INVAL;
 }
 void VMDelVar(VM* vm, const char* name, uint32_t nameCrc) {
 	VMVarList* varList;
@@ -728,7 +730,7 @@ void VMDelVar(VM* vm, const char* name, uint32_t nameCrc) {
 VMObjID VMGetVar(const VM* vm, const char* name, uint32_t nameCrc) {
 	const VMVarList* varList;
 	size_t varId = FindVarAndList_Const(vm, name, nameCrc, &varList);
-	if (varId == (size_t)-1) return VMOBJ_INVAL;
+	if (varId == (size_t)-1) return VMOBJID_INVAL;
 	return varList->data[varId].var.objId;
 }
 
@@ -739,18 +741,18 @@ static inline VMObjID NextObjSlot(VM* vm) {
 		vm->objs.firstFree = vm->objs.data[objId].nextFree;
 	} else {
 		objId = vm->objs.len;
-		VLB__EXP(vm->objs, 2, 1, ++vm->objs.len, return VMOBJ_INVAL;);
+		VLB__EXP(vm->objs, 2, 1, ++vm->objs.len, return VMOBJID_INVAL;);
 	}
 	return objId;
 }
 VMObjID VMNewObj(VM* vm, VMObjType type, ...) {
 	VMObjID objId = NextObjSlot(vm);
-	if (objId == VMOBJ_INVAL) return VMOBJ_INVAL;
+	if (objId == VMOBJID_INVAL) return VMOBJID_INVAL;
 	VMObj* obj = &vm->objs.data[objId].obj;
 	va_list va;
 	obj->type = type;
 	obj->refCount = 1;
-	obj->firstCowId = VMOBJ_INVAL;
+	obj->firstCowId = VMOBJID_INVAL;
 	if (type == VMOBJ_NULL) return objId;
 	va_start(va, type);
 	switch (type) {
@@ -776,7 +778,7 @@ VMObjID VMNewObj(VM* vm, VMObjType type, ...) {
 					} break;
 					case VMOBJSTRSTOR_DUP: {
 						VLB_ZINIT(obj->data.str.text);
-						VLB_EXPANDTO(obj->data.str.text, len, 2, 1, return VMOBJ_INVAL;);
+						VLB_EXPANDTO(obj->data.str.text, len, 2, 1, return VMOBJID_INVAL;);
 						memcpy(obj->data.str.text.data, str, len);
 						obj->data.str.ro = 0;
 					} break;
@@ -790,7 +792,7 @@ VMObjID VMNewObj(VM* vm, VMObjType type, ...) {
 			VLB_ZINIT(obj->data.arr.elems);
 			size_t len = va_arg(va, size_t);
 			if (!len) break;
-			VLB_EXPANDTO(obj->data.arr.elems, len, 2, 1, return VMOBJ_INVAL;);
+			VLB_EXPANDTO(obj->data.arr.elems, len, 2, 1, return VMOBJID_INVAL;);
 		} break;
 		case VMOBJ_STREAM: {
 			obj->data.stream = va_arg(va, IOStream*);
@@ -799,7 +801,7 @@ VMObjID VMNewObj(VM* vm, VMObjType type, ...) {
 			VMObjID tgtObjId = va_arg(va, VMObjID);
 			obj->data.cow.start = va_arg(va, size_t);
 			obj->data.cow.end = va_arg(va, size_t);
-			LinkCoWObj(vm, objId, tgtObjId);
+			LinkCoWObjEx(vm, objId, tgtObjId);
 		} break;
 	}
 	va_end(va);
@@ -807,11 +809,11 @@ VMObjID VMNewObj(VM* vm, VMObjType type, ...) {
 }
 VMObjID VMDupObj(VM* vm, VMObjID tgtObjId) {
 	VMObjID objId = NextObjSlot(vm);
-	if (objId == VMOBJ_INVAL) return VMOBJ_INVAL;
+	if (objId == VMOBJID_INVAL) return VMOBJID_INVAL;
 	VMObj* obj = &vm->objs.data[objId].obj;
 	VMObj* tgtObj = &vm->objs.data[tgtObjId].obj;
 	obj->refCount = 1;
-	obj->firstCowId = VMOBJ_INVAL;
+	obj->firstCowId = VMOBJID_INVAL;
 	register size_t max;
 	switch (tgtObj->type) {
 		case VMOBJ_NULL:
@@ -873,7 +875,7 @@ void VMDecObjRef(VM* vm, VMObjID objId) {
 	again:;
 	VMObj* obj = &vm->objs.data[objId].obj;
 	--obj->refCount;
-	if (obj->refCount == 1 && obj->firstCowId != VMOBJ_INVAL) {
+	if (obj->refCount == 1 && obj->firstCowId != VMOBJID_INVAL) {
 		// TODO: Attempt transfer from tgt to cow
 		return;
 	}
@@ -881,7 +883,7 @@ void VMDecObjRef(VM* vm, VMObjID objId) {
 	switch (obj->type) {
 		case VMOBJ_ARR: {
 			size_t resume = 0;
-			obj->data.arr.freeRet = VMOBJ_INVAL;
+			obj->data.arr.freeRet = VMOBJID_INVAL;
 			arr_again:
 			size_t arrLen = obj->data.arr.elems.len;
 			for (size_t i = resume; i < arrLen; ++i) {
@@ -897,7 +899,7 @@ void VMDecObjRef(VM* vm, VMObjID objId) {
 					goto arr_again;
 				}
 			}
-			if (obj->data.arr.freeRet == VMOBJ_INVAL) break;
+			if (obj->data.arr.freeRet == VMOBJID_INVAL) break;
 			objId = obj->data.arr.freeRet;
 			resume = obj->data.arr.freeRetIndex;
 			obj = &vm->objs.data[objId].obj;
@@ -906,6 +908,7 @@ void VMDecObjRef(VM* vm, VMObjID objId) {
 		case VMOBJ_COW:
 			objId = obj->data.cow.objId;
 			UnlinkCoWObj(vm, obj);
+			UnlinkObj(vm, objId);
 			goto again;
 		case VMOBJ_NULL:
 		case VMOBJ_STR:
@@ -926,10 +929,10 @@ bool VMCatStrToObj(VM* vm, VMCatObjFlags flags, VMObjID objId, VMObjStrStorType 
 }
 
 bool VMViewObj(VM* vm, VMViewObjFlags flags, VMObjID origObjId, VMObj* out) {
-	VMObjID objId = origObjId;
-	VMObj* obj = &vm->objs.data[objId].obj;
 	size_t off = 0, len = (size_t)-1;
+	VMObjID objId = origObjId;
 	again:
+	VMObj* obj = &vm->objs.data[objId].obj;
 	switch (obj->type) {
 		case VMOBJ_NULL:
 			break;
@@ -948,13 +951,9 @@ bool VMViewObj(VM* vm, VMViewObjFlags flags, VMObjID origObjId, VMObj* out) {
 			out->data.stream = obj->data.stream;
 			break;
 		case VMOBJ_COW:
+			off = obj->data.cow.start;
 			len = obj->data.cow.end - off + 1;
-			while (1) {
-				off += obj->data.cow.start;
-				objId = obj->data.cow.objId;
-				obj = &vm->objs.data[objId].obj;
-				if (obj->type != VMOBJ_COW) break;
-			}
+			objId = obj->data.cow.objId;
 			goto again;
 	}
 	out->type = obj->type;
@@ -974,11 +973,9 @@ bool VMViewObj(VM* vm, VMViewObjFlags flags, VMObjID origObjId, VMObj* out) {
 }
 
 VMObjType VMGetRealObjType(const VM* vm, VMObjID objId) {
-	while (1) {
-		VMObj* obj = &vm->objs.data[objId].obj;
-		if (obj->type != VMOBJ_COW) return obj->type;
-		objId = obj->data.cow.objId;
-	}
+	VMObj* obj = &vm->objs.data[objId].obj;
+	if (obj->type != VMOBJ_COW) return obj->type;
+	return vm->objs.data[obj->data.cow.objId].obj.type;
 }
 bool VMIsObjTruthy(VM* vm, VMObjID objId) {
 	VMObj obj;
@@ -990,13 +987,38 @@ bool VMIsObjTruthy(VM* vm, VMObjID objId) {
 		case VMOBJ_STREAM: return true;
 	}
 }
-bool VMCollapseObj(VM* vm, VMObjID objId) {
+VMObjID VMCollapseObj(VM* vm, VMObjID objId) {
 	VMObjType type = VMGetRealObjType(vm, objId);
-	if (type != VMOBJ_ARR) return true;
+	if (type == VMOBJ_STR) return VMDupObj(vm, objId);
+	VMObjID strObjId = VMNewObj(vm, VMOBJ_STR, -1);
+	if (type != VMOBJ_ARR) {
+		if (VMCatObj(vm, 0, strObjId, objId)) return strObjId;
+		return VMOBJID_INVAL;
+	}
 
-	// TODO
-
-	return false;
+	VMObj* obj = &vm->objs.data[objId].obj;
+	size_t resume = 0;
+	obj->data.arr.freeRet = VMOBJID_INVAL;
+	again:
+	size_t arrLen = obj->data.arr.elems.len;
+	for (size_t i = resume; i < arrLen; ++i) {
+		VMObjID elemId = obj->data.arr.elems.data[i];
+		VMObj* elem = &vm->objs.data[elemId].obj;
+		if (elem->type != VMOBJ_ARR) {
+			if (!VMCatObj(vm, 0, strObjId, elemId)) return false;
+		} else {
+			elem->data.arr.freeRet = objId;
+			elem->data.arr.freeRetIndex = i;
+			objId = elemId;
+			obj = elem;
+			goto again;
+		}
+	}
+	if (obj->data.arr.freeRet == VMOBJID_INVAL) return true;
+	objId = obj->data.arr.freeRet;
+	resume = obj->data.arr.freeRetIndex;
+	obj = &vm->objs.data[objId].obj;
+	goto again;
 }
 
 static inline void LinkCoWObj(VM* vm, VMObjID objId, VMObjID tgtObjId) {
@@ -1005,27 +1027,67 @@ static inline void LinkCoWObj(VM* vm, VMObjID objId, VMObjID tgtObjId) {
 	obj->data.cow.objId = tgtObjId;
 	VMObjID nextObjId = tgtObj->firstCowId;
 	obj->data.cow.nextCowId = nextObjId;
-	obj->data.cow.prevCowId = VMOBJ_INVAL;
+	obj->data.cow.prevCowId = VMOBJID_INVAL;
 	++tgtObj->refCount;
 	tgtObj->firstCowId = objId;
-	if (nextObjId == VMOBJ_INVAL) return;
+	if (nextObjId == VMOBJID_INVAL) return;
+	vm->objs.data[nextObjId].obj.data.cow.prevCowId = objId;
+}
+static inline void LinkCoWObjEx(VM* vm, VMObjID objId, VMObjID tgtObjId) {
+	VMObj* obj = &vm->objs.data[objId].obj;
+	VMObj* tgtObj = &vm->objs.data[tgtObjId].obj;
+	if (tgtObj->type == VMOBJ_COW) {
+		tgtObjId = tgtObj->data.cow.objId;
+		tgtObj = &vm->objs.data[tgtObjId].obj;
+		size_t start = tgtObj->data.cow.start;
+		obj->data.cow.start += start;
+		obj->data.cow.end += start;
+	}
+	obj->data.cow.objId = tgtObjId;
+	VMObjID nextObjId = tgtObj->firstCowId;
+	obj->data.cow.nextCowId = nextObjId;
+	obj->data.cow.prevCowId = VMOBJID_INVAL;
+	++tgtObj->refCount;
+	tgtObj->firstCowId = objId;
+	if (nextObjId == VMOBJID_INVAL) return;
 	vm->objs.data[nextObjId].obj.data.cow.prevCowId = objId;
 }
 static inline bool CoWObjToObj(VM* vm, VMObj* obj) {
-	// TODO
-	// REM: When unCoWing an array, VMDupObj all elems
-	// REM: DelObj(tgtObjId)
-	return false;
+	VMObjID tgtObjId = obj->data.cow.objId;
+	VMObj* tgtObj = &vm->objs.data[tgtObjId].obj;
+	size_t off = obj->data.cow.start;
+	size_t len = obj->data.cow.end - off + 1;
+	obj->type = tgtObj->type;
+	switch (tgtObj->type) {
+		case VMOBJ_STR: {
+			VLB_ZINIT(obj->data.str.text);
+			VLB_EXPANDTO(obj->data.str.text, len, 2, 1, return false;);
+			memcpy(obj->data.str.text.data, tgtObj->data.str.text.data + off, len);
+			obj->data.str.ro = 0;
+		} break;
+		case VMOBJ_ARR: {
+			VLB_ZINIT(obj->data.arr.elems);
+			VLB_EXPANDTO(obj->data.arr.elems, len, 2, 1, return false;);
+			for (size_t i = 0; i < len; ++i) {
+				VMObjID dupObjId = VMDupObj(vm, tgtObj->data.arr.elems.data[off + i]);
+				if (dupObjId == VMOBJID_INVAL) return false;
+				obj->data.arr.elems.data[i] = dupObjId;
+			}
+		} break;
+		default: return false;
+	}
+	VMDelObj(vm, tgtObjId);
+	return true;
 }
 static inline void UnlinkCoWObj(VM* vm, VMObj* obj) {
 	VMObjID nextCowId = obj->data.cow.nextCowId;
 	VMObjID prevCowId = obj->data.cow.prevCowId;
-	if (prevCowId != VMOBJ_INVAL) {
+	if (prevCowId != VMOBJID_INVAL) {
 		vm->objs.data[prevCowId].obj.data.cow.nextCowId = nextCowId;
 	} else {
 		vm->objs.data[obj->data.cow.objId].obj.firstCowId = nextCowId;
 	}
-	if (nextCowId != VMOBJ_INVAL) {
+	if (nextCowId != VMOBJID_INVAL) {
 		vm->objs.data[nextCowId].obj.data.cow.prevCowId = prevCowId;
 	}
 }
@@ -1036,9 +1098,9 @@ static inline bool UnCoWObj(VM* vm, VMObj* obj) {
 #if 0
 static inline bool InvalObjCoWRefs(VM* vm, VMObj* obj) {
 	VMObjID cowObjId = obj->firstCowId;
-	obj->firstCowId = VMOBJ_INVAL;
+	obj->firstCowId = VMOBJID_INVAL;
 	while (1) {
-		if (cowObjId == VMOBJ_INVAL) return true;
+		if (cowObjId == VMOBJID_INVAL) return true;
 		VMObj* cowObj = &vm->objs.data[cowObjId].obj;
 		cowObjId = cowObj->data.cow.nextCowId;
 		if (!CoWObjToObj(vm, cowObj)) return false;
@@ -1048,7 +1110,7 @@ static inline bool InvalObjCoWRefs(VM* vm, VMObj* obj) {
 static inline bool InvalObjCoWRefsWRange(VM* vm, VMObj* obj, size_t start, size_t end) {
 	VMObjID cowObjId = obj->firstCowId;
 	while (1) {
-		if (cowObjId == VMOBJ_INVAL) return true;
+		if (cowObjId == VMOBJID_INVAL) return true;
 		VMObj* cowObj = &vm->objs.data[cowObjId].obj;
 		cowObjId = cowObj->data.cow.nextCowId;
 		size_t cowStart = cowObj->data.cow.start;
@@ -1058,7 +1120,6 @@ static inline bool InvalObjCoWRefsWRange(VM* vm, VMObj* obj, size_t start, size_
 }
 
 static bool Raise(VM* vm, CharBuf* err) {
-	// TODO: Check if in root scope and either jump to exception label or write msg to err
 	if (vm->scopes.len != 2) {
 		if (!VMPushScope(vm, VMSCOPE_ARGS, NULL)) return false;
 		VMScope* scope = &vm->scopes.data[vm->scopes.len - 1];
@@ -1081,7 +1142,7 @@ static bool Raise(VM* vm, CharBuf* err) {
 }
 bool VMRaise(VM* vm, VMPushFlags flags, size_t ct, const VMObjID* objIds) {
 	for (size_t i = 0; i < ct; ++i) {
-		if (objIds[i] == VMOBJ_INVAL) return false;
+		if (objIds[i] == VMOBJID_INVAL) return false;
 	}
 	while (1) {
 		if (vm->scopes.len == 1) break;

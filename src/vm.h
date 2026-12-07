@@ -29,8 +29,8 @@ typedef struct VMProg VMProg;
 
 typedef size_t VMObjID;
 typedef size_t VMLblID;
-#define VMOBJ_INVAL ((VMObjID)-1)
-#define VMLBL_INVAL ((VMLblID)-1)
+#define VMOBJID_INVAL ((VMObjID)-1)
+#define VMLBLID_INVAL ((VMLblID)-1)
 
 typedef uint32_t VMScopeFlags;
 enum { // TODO: Clean up?
@@ -268,7 +268,7 @@ VMObjID VMDupObj(VM*, VMObjID);
 bool VMViewObj(VM*, VMViewObjFlags, VMObjID, VMObj*);
 VMObjType VMGetRealObjType(const VM*, VMObjID);
 bool VMIsObjTruthy(VM*, VMObjID);
-bool VMCollapseObj(VM*, VMObjID);
+VMObjID VMCollapseObj(VM*, VMObjID);
 
 VMObjID VMSetVar(VM*, VMSetVarFlags, const char* name, uint32_t nameCrc, VMObjID);
 void VMDelVar(VM*, const char* name, uint32_t nameCrc);
