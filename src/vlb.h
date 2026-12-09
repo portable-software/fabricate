@@ -82,4 +82,9 @@
     }\
 } while (0)
 
+#define VLB_LAST(VLB__b) ((VLB__b).data[(VLB__b).len - 1])
+#define VLB_LASTN(VLB__b, VLB__n) ((VLB__b).data[(VLB__b).len - 1 - (VLB__n)])
+
+#define VLB_POP(VLB__b) ((VLB__b).data[--(VLB__b).len])
+
 #endif

@@ -3,7 +3,6 @@
 #include <stdarg.h>
 #include <ctype.h>
 
-// TODO: Figure out scope scope tomfoolery (exc, args, and pc)
 // REM: Exc args MUST at least have $0, and $0 and $1 MUST be strings
 
 static inline void FreeObj(VMObj*);
@@ -13,7 +12,6 @@ static inline bool UnCoWObj(VM*, VMObj*);
 static inline void UnlinkCoWObj(VM*, VMObj*);
 //static inline bool InvalObjCoWRefs(VM*, VMObj*);
 static inline bool InvalObjCoWRefsWRange(VM*, VMObj*, size_t start, size_t end);
-static bool Raise(VM*, CharBuf* err);
 
 static const char* typeNames[VMOBJ__LAST + 1] = {
 	"null",
@@ -139,8 +137,10 @@ static bool ParseIdx(const char* str, size_t max, ParsedIdx* idxOut) {
 // FIXME: Check Dup()s and refcounting
 // TODO: Reorganize for cache and branch prediction
 bool ExecVM(VM* vm, CharBuf* err) {
+	vm->err = err;
+
 	VMScope* scope;
-	const VMProg* prog;
+	const VMProg* data;
 	const VMOp* op;
 
 	VMObjID excObjIds[3];
@@ -150,17 +150,19 @@ bool ExecVM(VM* vm, CharBuf* err) {
 	size_t stackTop;
 
 	while (1) {
-		scope = &vm->scopes.data[vm->scopes.len - 1];
-		prog = scope->prog;
-		op = &prog->inst[scope->pc++];
+		scope = &VLB_LAST(vm->scopes);
+		data = vm->prog.data;
+		op = &data->inst[vm->prog.pc++];
 		switch ((VMOpCode)op->code) {
-			case VMOP_EXIT: {
+			case VMOP_HALT: {
 				return true;
 			}
 			case VMOP_SCOPE: {
+				if (vm->scopes.len >= (((size_t)1) << 20)) goto errRecLim; // TODO: Make configurable
 				if (VMPushScope(
-					vm, op->opnds.scope.flags,
-					(op->opnds.scope.params != (size_t)-1) ? &prog->scopeParams[op->opnds.scope.params] : NULL
+					vm,
+					op->flags,
+					&data->scopeParams[op->opnds.scope.params]
 				)) break;
 				goto fatal;
 			}
@@ -168,17 +170,32 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				if (VMPopScope(vm)) break;
 				goto fatal;
 			}
+			case VMOP_UNWIND: {
+				size_t count = op->opnds.unwind.count;
+				for (size_t i = 0; i < count; ++i) {
+					if (!VMPopScope(vm)) goto fatal;
+				}
+			} break;
+			case VMOP_F2A: {
+				size_t frame = VLB_LAST(vm->frames);
+				size_t frameLen = vm->stack.len - frame;
+				scope->flags &= ~VMSCOPE_FRAME;
+				scope->flags |= VMSCOPE_ARGS;
+				--vm->frames.len;
+				VLB_ADD(vm->oldArgs, vm->args, 2, 1, goto fatal;);
+				vm->args = (VMArgs){.argv = frame, .argc = frameLen};
+			} break;
 			case VMOP_JMP: {
-				scope->pc = prog->lblTbl[op->opnds.jmp.labelId];
+				vm->prog.pc = data->lblTbl[op->opnds.jmp.labelId];
 			} break;
 			case VMOP_JNZ: {
-				if (scope->isLastOutTruthy) scope->pc = prog->lblTbl[op->opnds.jnz.labelId];
+				if (vm->outFlags.isTruthy) vm->prog.pc = data->lblTbl[op->opnds.jnz.labelId];
 			} break;
 			case VMOP_JZ: {
-				if (!scope->isLastOutTruthy) scope->pc = prog->lblTbl[op->opnds.jz.labelId];
+				if (!vm->outFlags.isTruthy) vm->prog.pc = data->lblTbl[op->opnds.jz.labelId];
 			} break;
 			case VMOP_CAT: {
-				VMObjID objId = vm->stack.data[--vm->stack.len];
+				VMObjID objId = VLB_POP(vm->stack);
 				if (VMCatObj(
 					vm, VMCATOBJ_XFER | op->flags,
 					vm->stack.data[vm->stack.len - 2], objId
@@ -195,34 +212,34 @@ bool ExecVM(VM* vm, CharBuf* err) {
 			} break;
 			case VMOP_STR: {
 				// FIXME: Check if VMOBJSTRSTOR_DUP can be turned into VMOBJSTRSTOR_STATIC
-				objId = VMNewObj(vm, VMOBJ_STR, VMOBJSTRSTOR_DUP, prog->strTbl + op->opnds.str.dataOff, op->opnds.str.dataLen);
+				objId = VMNewObj(vm, VMOBJ_STR, VMOBJSTRSTOR_DUP, data->strTbl + op->opnds.str.dataOff, op->opnds.str.dataLen);
 				goto push;
 			}
 			case VMOP_VAR: {
-				objId = VMGetVar(vm, prog->strTbl + op->opnds.var.nameOff, op->opnds.var.nameCrc);
+				objId = VMGetVar(vm, data->strTbl + op->opnds.var.nameOff, op->opnds.var.nameCrc);
 				if (objId == VMOBJID_INVAL) goto push_null;
 				objId = VMDupObj(vm, objId);
 				goto push;
 			}
 			case VMOP_ARGC: {
 				char ctStr[21]; // A 64-bit unsigned decimal is 20 chars
-				size_t argc = scope->argc;
-				int len = sprintf(ctStr, "%zu", argc);
+				int len = sprintf(ctStr, "%zu", vm->args.argc);
 				if (len < 0) goto fatal;
 				objId = VMNewObj(vm, VMOBJ_STR, VMOBJSTRSTOR_DUP, ctStr, (size_t)len);
 				goto push;
 			}
 			case VMOP_ARGV: {
 				size_t i = op->opnds.argv.index;
-				if (i < scope->argc) {
-					objId = VMDupObj(vm, vm->stack.data[scope->argv + i]);
+				size_t argv = vm->args.argv;
+				if (i < vm->args.argc) {
+					objId = VMDupObj(vm, vm->stack.data[argv + i]);
 					goto push_noCheck;
 				}
 				goto push_null;
 			}
 			case VMOP_ARGS: {
-				size_t argc = scope->argc;
-				size_t argv = scope->argv;
+				size_t argc = vm->args.argc;
+				size_t argv = vm->args.argv;
 				objId = VMNewObj(vm, VMOBJ_ARR, argc);
 				if (objId == VMOBJID_INVAL) goto fatal;
 				VMObj* arr = &vm->objs.data[objId].obj;
@@ -234,7 +251,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				goto push_noCheck;
 			}
 			case VMOP_ARR: {
-				size_t frame = scope->frame;
+				size_t frame = VLB_LAST(vm->frames);
 				size_t frameLen = vm->stack.len - frame;
 				objId = VMNewObj(vm, VMOBJ_ARR, frameLen);
 				if (objId == VMOBJID_INVAL) goto fatal;
@@ -243,10 +260,14 @@ bool ExecVM(VM* vm, CharBuf* err) {
 					arr->data.arr.elems.data[i] = vm->stack.data[frame + i];
 				}
 				scope->flags &= ~VMSCOPE_FRAME;
-				vm->stack.len = frame;
+				vm->stack.len = frame + 1;
+				vm->stack.data[frame] = objId;
 				if (VMPopScope(vm)) goto push_noCheck;
 				goto fatal;
 			}
+			case VMOP_COLL: {
+				// TODO
+			} break;
 			case VMOP_EXPAND: {
 				stackTop = vm->stack.len - 1;
 				objId = vm->stack.data[stackTop];
@@ -265,7 +286,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 			case VMOP_INDEX: {
 				// TODO?: Allow indexing streams
 				// TODO?: Add ability to reverse
-				VMObjID strObjId = vm->stack.data[--vm->stack.len];
+				VMObjID strObjId = VLB_POP(vm->stack);
 				VMObj strObj;
 				if (!VMViewObj(vm, VMVIEWOBJ_CSTR, strObjId, &strObj)) goto fatal;
 				const char* str = strObj.data.str.text.data;
@@ -361,18 +382,18 @@ bool ExecVM(VM* vm, CharBuf* err) {
 			case VMOP_SETVAR: {
 				objId = VMSetVar(
 					vm, VMSETVAR_XFER | op->flags,
-					prog->strTbl + op->opnds.setVar.nameOff, op->opnds.setVar.nameCrc,
-					vm->stack.data[--vm->stack.len]
+					data->strTbl + op->opnds.setVar.nameOff, op->opnds.setVar.nameCrc,
+					VLB_POP(vm->stack)
 				);
 				if (objId == VMOBJID_INVAL) goto fatal;
-				scope->isLastOutTruthy = VMIsObjTruthy(vm, objId);
+				vm->outFlags.isTruthy = VMIsObjTruthy(vm, objId);
 			} break;
 			case VMOP_SETELEM: {
 				// TODO?: Allow writing to streams
 				// TODO?: Add ability to set ranges
 				// TODO?: Allow setting chars in strings
-				objId = VMGetVar(vm, prog->strTbl + op->opnds.setElem.nameOff, op->opnds.setElem.nameCrc);
-				size_t frame = scope->frame;
+				objId = VMGetVar(vm, data->strTbl + op->opnds.setElem.nameOff, op->opnds.setElem.nameCrc);
+				size_t frame = VLB_LAST(vm->frames);
 				size_t frameEnd = vm->stack.len - 1;
 				size_t depth = frame;
 				VMObjID strObjId;
@@ -405,7 +426,7 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				if (max && idx.start != (size_t)-1) {
 					VMObj* obj = &vm->objs.data[objId].obj;
 					VMDelObj(vm, obj->data.arr.elems.data[idx.start]);
-					obj->data.arr.elems.data[idx.start] = vm->stack.data[--vm->stack.len];
+					obj->data.arr.elems.data[idx.start] = VLB_POP(vm->stack);
 					InvalObjCoWRefsWRange(vm, obj, idx.start, idx.start);
 					break;
 				}
@@ -414,117 +435,133 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				excObjIds[2] = VMNewObj(vm, VMOBJ_NULL);
 				setElem_errNotIdxbl:
 				if (!VMPopScope(vm)) goto fatal;
-				VMDelObj(vm, vm->stack.data[--vm->stack.len]);
+				VMDelObj(vm, VLB_POP(vm->stack));
 				goto excNotIdxbl;
 
 				setElem_errBadIdx:
 				if (!VMPopScope(vm)) goto fatal;
-				VMDelObj(vm, vm->stack.data[--vm->stack.len]);
+				VMDelObj(vm, VLB_POP(vm->stack));
 				excObjIds[2] = strObjId;
 				goto excBadIdx;
 			}
 			case VMOP_CALL: {
-				size_t frame = scope->frame;
+				size_t frame = VLB_LAST(vm->frames);
 				size_t frameLen = vm->stack.len - frame;
 				VMCallFlags flags = 0;
-				if (scope->out == VMOBJID_INVAL) flags |= VMCALL_SILENT;
-				VMObjID retObjId = VMOBJID_INVAL;
+				if (!(scope->flags & VMSCOPE_OUTPUT)) flags |= VMCALL_SILENT;
+				objId = VMOBJID_INVAL;
 				VMCallRet retCode = op->opnds.call.ptr(
 					vm, flags,
 					frameLen, vm->stack.data + frame,
-					op->opnds.call.ctx,
-					&retObjId
+					op->opnds.call.ctx, &objId
 				);
-				switch (retCode) {
+				switch (retCode & VMCALLRET_STATUSMASK) {
 					case VMCALLRET_OK:
-						if (retObjId != VMOBJID_INVAL) {
-							scope->isLastOutTruthy = VMIsObjTruthy(vm, retObjId);
-							goto call_validRet;
-						}
+						vm->outFlags.isTruthy = VMIsObjTruthy(vm, objId);
 						break;
-					case VMCALLRET_TRUTHY: scope->isLastOutTruthy = 1; break;
-					case VMCALLRET_FALSY: scope->isLastOutTruthy = 0; break;
-					case VMCALLRET_RAISE: goto raise;
+					case VMCALLRET_TRUTHY:
+						vm->outFlags.isTruthy = 1;
+						break;
+					case VMCALLRET_FALSY:
+						vm->outFlags.isTruthy = 0;
+						break;
+					case VMCALLRET_RAISE: goto reEnter;
 					case VMCALLRET_FATAL: goto fatal;
 				}
-				if (retObjId != VMOBJID_INVAL) {
-					call_validRet:
-					if (scope->out != VMOBJID_INVAL) {
-						if (!VMCatObj(vm, (scope->wroteToOut) ? VMCATOBJ_ARRCAT : 0, scope->out, retObjId)) goto fatal;
-						scope->wroteToOut = 1;
-					}
-				}
-				if (VMPopScope(vm)) break;
-				goto fatal;
-			}
-			case VMOP_RAISE: {
-				raise:
-				if (!Raise(vm, err)) return false;
+				vm->outFlags.anyTruthy |= vm->outFlags.isTruthy;
+				if (!(retCode & VMCALLRET_KEEPSCOPE) && !VMPopScope(vm)) goto fatal;
+				if (!(flags & VMCALL_SILENT)) goto push_noCheck;
+				if (objId != VMOBJID_INVAL) VMDelObj(vm, objId);
 			} break;
 			case VMOP_SETSRC: {
-				scope->srcId = op->opnds.setSrc.srcId;
+				vm->srcId = op->opnds.setSrc.srcId;
 			} break;
 		}
+		reEnter:;
 	}
 
 	fatal:
 	CBAddStrLit(err, ERR_INT);
 	return false;
 
+	errRecLim:
+	CBAddStrLit(err, "Recursion limit reached");
+	return false;
+
 	excBadIdx:
-	excObjIds[0] = VMNewObjFromStrLit(vm, "BADIDX");
-	excObjIds[1] = VMNewObjFromStrLit(vm, "Malformed index or range");
-	if (!VMRaise(vm, VMPUSH_XFER, 3, excObjIds)) goto fatal;
-	goto raise;
+	if (VMRaise(
+		vm,
+		VMNewObjFromStrLit(vm, "BADIDX"),
+		VMNewObjFromStrLit(vm, "Malformed index or range"),
+		0, NULL
+	)) goto reEnter;
+	goto fatal;
+
 	excNotIdxbl:
-	excObjIds[0] = VMNewObjFromStrLit(vm, "NOTIDXBL");
-	if ((excObjIds[1] = VMNewObjFromDupStrLit(vm, "Object of type ")) == VMOBJID_INVAL) goto fatal;
+	if ((excObjIds[0] = VMNewObjFromDupStrLit(vm, "Object of type ")) == VMOBJID_INVAL) goto fatal;
 	{
 		const char* const str = typeNames[VMGetRealObjType(vm, objId)];
 		const size_t len = strlen(str);
-		if (!VMCatStrToObj(vm, 0, excObjIds[1], VMOBJSTRSTOR_STATIC, str, len)) goto fatal;
+		if (!VMCatStrToObj(vm, 0, excObjIds[0], VMOBJSTRSTOR_STATIC, str, len)) goto fatal;
 	}
-	if (!VMCatStrLitToObj(vm, 0, excObjIds[1], " is not indexable")) goto fatal;
-	if (!VMRaise(vm, VMPUSH_XFER, 3, excObjIds)) goto fatal;
-	goto raise;
+	if (!VMCatStrLitToObj(vm, 0, excObjIds[0], " is not indexable")) goto fatal;
+	if (VMRaise(
+		vm,
+		VMNewObjFromStrLit(vm, "NOTIDXBL"),
+		excObjIds[0],
+		0, NULL
+	)) goto reEnter;
+	goto fatal;
 }
 
 VM* NewVM(VM* fallback, void* ctx, const VMProg* prog) {
 	VM* vm = malloc(sizeof(*vm));
 	if (!vm) goto fatal;
 
-	VLB_INIT(vm->scopes, 8, goto fatal2;);
-	VLB_INIT(vm->stack, 32, goto fatal3;);
-	VLB_INIT(vm->objs, 32, goto fatal4;);
+	vm->prog = (VMProgState){.data = prog};
+	vm->outFlags = (VMOutFlags){0};
+	vm->args = (VMArgs){0};
+
+	VLB_INIT(vm->objs, 32, goto fatal2;);
 	vm->objs.firstFree = -1;
-	VLB_INIT(vm->vars, 16, goto fatal5;);
+	VLB_INIT(vm->stack, 32, goto fatal3;);
+	VLB_INIT(vm->scopes, 32, goto fatal4;);
+	VLB_INIT(vm->frames, 16, goto fatal5;);
+	VLB_INIT(vm->oldOutFlags, 8, goto fatal6;);
+	VLB_INIT(vm->oldProgs, 4, goto fatal7;);
+	VLB_INIT(vm->oldArgs, 4, goto fatal8;);
+	VLB_INIT(vm->oldSrcIds, 4, goto fatal9;);
+	VLB_INIT(vm->vars, 16, goto fatal10;);
 	vm->vars.firstFree = -1;
 	vm->fallback = fallback;
 	vm->ctx = ctx;
 
 	vm->scopes.len = 1;
 	VMScope* scope = &vm->scopes.data[0];
-	scope->flags = VMSCOPE_PROG | VMSCOPE_PC | VMSCOPE_VARS | VMSCOPE_NORETURN;
-	scope->isLastOutTruthy = 0;
-	scope->prog = prog;
-	scope->pc = 0;
-	scope->frame = 0;
-	scope->out = VMOBJID_INVAL;
-	VLB_ZINIT(scope->localVars);
-	scope->localVars.firstFree = -1;
-	scope->argc = 0;
-	scope->argv = 0;
-	scope->excLblId = VMLBLID_INVAL;
-	scope->srcId = -1;
+	scope->flags = VMSCOPE_PROG | VMSCOPE_VARS | VMSCOPE_ENDVARS | VMSCOPE_SRCLOC | VMSCOPE_DISOUT;
+
+	vm->localVars.len = 1;
+	VLB_ZINIT(vm->localVars.data[0]);
+	vm->localVars.data[0].firstFree = -1;
 
 	return vm;
 
+	fatal10:
+	VLB_FREE(vm->oldSrcIds);
+	fatal9:
+	VLB_FREE(vm->oldArgs);
+	fatal8:
+	VLB_FREE(vm->oldProgs);
+	fatal7:
+	VLB_FREE(vm->oldOutFlags);
+	fatal6:
+	VLB_FREE(vm->frames);
 	fatal5:
-	VLB_FREE(vm->objs);
+	VLB_FREE(vm->scopes);
 	fatal4:
 	VLB_FREE(vm->stack);
 	fatal3:
-	VLB_FREE(vm->scopes);
+	VLB_FREE(vm->objs);
 	fatal2:
 	free(vm);
 	fatal:
@@ -536,89 +573,74 @@ void DelVM(VM* vm) {
 }
 
 bool VMPushScope(VM* vm, VMScopeFlags flags, const VMScopeParams* params) {
-	VMScope* prevScope = &vm->scopes.data[--vm->scopes.len];
+	VMScope* prevScope = &VLB_LAST(vm->scopes);
 	VMScope* scope;
 	VLB_NEXTPTR(vm->scopes, scope, 2, 1, return false;);
 
-	if (!(flags & VMSCOPE_RETURN)) flags |= prevScope->flags & VMSCOPE_NORETURN;
-	else flags |= VMSCOPE_SETOUT;
 	if (!(flags & VMSCOPE_SETOUT)) flags |= prevScope->flags & VMSCOPE_OUTPUT;
 
 	scope->flags = flags;
-	scope->prog = (!(flags & VMSCOPE_PROG)) ? prevScope->prog : params->prog;
-	scope->pc = (!(flags & (VMSCOPE_PROG | VMSCOPE_PC))) ? prevScope->pc : params->pc;
-	scope->frame = (!(flags & VMSCOPE_FRAME)) ? prevScope->frame : vm->stack.len;
-	if (!(flags & VMSCOPE_SETOUT)) {
-		scope->isLastOutTruthy = prevScope->isLastOutTruthy;
-		scope->out = prevScope->out;
-	} else {
-		scope->isLastOutTruthy = 0;
-		if (!(flags & VMSCOPE_OUTPUT)) {
-			scope->out = VMOBJID_INVAL;
-		} else {
-			VMObjID out = VMNewObj(vm, VMOBJ_NULL);
-			if (out == VMOBJID_INVAL) return false;
-			scope->out = out;
-		}
+
+	if (flags & VMSCOPE_PROG) {
+		VLB_ADD(vm->oldProgs, vm->prog, 2, 1, return false;);
+		vm->prog = params->prog;
 	}
-	if (!(flags & VMSCOPE_VARS)) {
-		scope->localVars = prevScope->localVars;
-	} else {
-		VLB_ZINIT(scope->localVars);
-		scope->localVars.firstFree = -1;
+	if (flags & VMSCOPE_FRAME) {
+		VLB_ADD(vm->frames, vm->stack.len, 2, 1, return false;);
 	}
-	if (!(flags & VMSCOPE_ARGS)) {
-		scope->argc = prevScope->argc;
-		scope->argv = prevScope->argv;
-	} else {
-		scope->argc = vm->stack.len - prevScope->frame;
-		scope->argv = prevScope->frame;
+	if (flags & VMSCOPE_VARS) {
+		VMVarList* localVars;
+		VLB_NEXTPTR(vm->localVars, localVars, 2, 1, return false;);
+		VLB_ZINIT(*localVars);
+		localVars->firstFree = -1;
 	}
-	scope->excLblId = (!(flags & VMSCOPE_EXC)) ? prevScope->excLblId : params->excLblId;
-	scope->resumeLabelId = (!(flags & VMSCOPE_RESUME)) ? VMLBLID_INVAL : params->resumeLabelId;
-	scope->srcId = prevScope->srcId;
+	if (flags & VMSCOPE_OUTFLAGS) {
+		VLB_ADD(vm->oldOutFlags, vm->outFlags, 2, 1, return false;);
+		vm->outFlags = (VMOutFlags){0};
+	}
+	if (flags & VMSCOPE_SRCLOC) {
+		VLB_ADD(vm->oldSrcIds, vm->srcId, 2, 1, return false;);
+	}
+
+	if (flags & VMSCOPE_CTX) {
+		scope->ctx = params->ctx;
+	}
+	if (flags & VMSCOPE_EXC) {
+		scope->excLblId = params->excLblId;
+	}
 
 	return true;
 }
 bool VMPopScope(VM* vm) {
-	VMScope* scope = &vm->scopes.data[--vm->scopes.len];
-	VMScope* prevScope = &vm->scopes.data[vm->scopes.len - 1];
+	VMScope* scope = &VLB_POP(vm->scopes);
 	VMScopeFlags flags = scope->flags;
 
-	size_t tmp;
-	if (!(flags & VMSCOPE_VARS)) {
-		prevScope->localVars = scope->localVars;
-	} else {
-		tmp = scope->localVars.len;
-		for (size_t i = 0; i < tmp; ++i) {
-			VMVar* var = &scope->localVars.data[i].var;
+	if (flags & VMSCOPE_PROG) {
+		vm->prog = VLB_POP(vm->oldProgs);
+	}
+	if (flags & VMSCOPE_FRAME) {
+		size_t len = vm->stack.len;
+		for (size_t i = VLB_POP(vm->frames); i < len; ++i) {
+			VMDelObj(vm, vm->stack.data[i]);
+		}
+	}
+	if (flags & VMSCOPE_VARS) {
+		VMVarList* localVars = &VLB_POP(vm->localVars);
+		size_t len = localVars->len - 1;
+		for (size_t i = 0; i < len; ++i) {
+			VMVar* var = &localVars->data[i].var;
 			if (!var->name) continue;
 			VMDelObj(vm, var->objId);
 			free(var->name);
 		}
 	}
-	if (flags & VMSCOPE_FRAME) {
-		tmp = vm->stack.len;
-		for (size_t i = scope->frame; i < tmp; ++i) {
-			VMDelObj(vm, vm->stack.data[i]);
-		}
-		vm->stack.len = scope->frame;
+	if (flags & VMSCOPE_OUTFLAGS) {
+		VMOutFlags outFlags = VLB_POP(vm->oldOutFlags);
+		vm->outFlags.isTruthy |= outFlags.anyTruthy;
+		vm->outFlags.anyTruthy |= vm->outFlags.isTruthy;
 	}
-	if ((flags & VMSCOPE_ENOUT) == VMSCOPE_ENOUT) {
-		VMObjID outObjId = scope->out;
-		if (scope->flags & VMSCOPE_COLLAPSE) {
-			VMObjID collObjId = VMCollapseObj(vm, outObjId);
-			if (collObjId == VMOBJID_INVAL) return false;
-			VMDelObj(vm, outObjId);
-			outObjId = collObjId;
-		}
-		if (!VMCatObj(
-			vm, ((scope->flags & VMSCOPE_ARRCAT) ? VMCATOBJ_ARRCAT : 0) | VMCATOBJ_XFER,
-			vm->stack.data[vm->stack.len - 1], outObjId
-		)) return false;
-	}
-	if (flags & VMSCOPE_RESUME) {
-		prevScope->pc = prevScope->prog->lblTbl[scope->resumeLabelId];
+	if (flags & VMSCOPE_SRCLOC) {
+		vm->srcId = VLB_POP(vm->oldSrcIds);
 	}
 
 	return true;
@@ -641,7 +663,7 @@ bool VMPushMulti(VM* vm, VMPushFlags flags, size_t ct, const VMObjID* objIds) {
 	return true;
 }
 VMObjID VMPop(VM* vm) {
-	return vm->stack.data[--vm->stack.len];
+	return VLB_POP(vm->stack);
 }
 
 static inline size_t FindVar(const VMVarList* varList, const char* name, uint32_t nameCrc) {
@@ -654,24 +676,24 @@ static inline size_t FindVar(const VMVarList* varList, const char* name, uint32_
 	return -1;
 }
 static inline size_t FindVarAndList(VM* vm, const char* name, uint32_t nameCrc, VMVarList** varListOut) {
-	VMVarList* varList = &vm->scopes.data[vm->scopes.len - 1].localVars;
-	size_t varId = FindVar(varList, name, nameCrc);
-	if (varId == (size_t)-1) {
-		varList = &vm->vars;
-		varId = FindVar(varList, name, nameCrc);
-		if (varId == (size_t)-1) return -1;
+	VMVarList* varList;
+	size_t varId;
+	{
+		size_t varListIdx = vm->localVars.len;
+		size_t scopeIdx = vm->scopes.len;
+		while (1) {
+			VMScopeFlags scopeFlags = vm->scopes.data[--scopeIdx].flags;
+			if (!(scopeFlags & VMSCOPE_VARS)) continue;
+			varList = &vm->localVars.data[--varListIdx];
+			varId = FindVar(varList, name, nameCrc);
+			if (varId != (size_t)-1) goto ret;
+			if (!scopeIdx /*|| !varListIdx*/ || scopeFlags & VMSCOPE_ENDVARS) break;
+		}
 	}
-	*varListOut = varList;
-	return varId;
-}
-static inline size_t FindVarAndList_Const(const VM* vm, const char* name, uint32_t nameCrc, const VMVarList** varListOut) {
-	const VMVarList* varList = &vm->scopes.data[vm->scopes.len - 1].localVars;
-	size_t varId = FindVar(varList, name, nameCrc);
-	if (varId == (size_t)-1) {
-		varList = &vm->vars;
-		varId = FindVar(varList, name, nameCrc);
-		if (varId == (size_t)-1) return -1;
-	}
+	varList = &vm->vars; // FIXME: Handle fallbacks
+	varId = FindVar(varList, name, nameCrc);
+	if (varId == (size_t)-1) return -1;
+	ret:
 	*varListOut = varList;
 	return varId;
 }
@@ -698,7 +720,7 @@ VMObjID VMSetVar(VM* vm, VMSetVarFlags flags, const char* name, uint32_t nameCrc
 		if (!VMCatObj(vm, (!(flags & VMSETVAR_XFER)) ? 0 : VMCATOBJ_XFER, catObjId, objId)) return VMOBJID_INVAL;
 		return catObjId;
 	}
-	varList = (!(flags & VMSETVAR_LOCAL)) ? &vm->vars : &vm->scopes.data[vm->scopes.len - 1].localVars;
+	varList = (!(flags & VMSETVAR_LOCAL)) ? &vm->vars : &VLB_LAST(vm->localVars);
 	if (varList->firstFree != (size_t)-1) {
 		varId = varList->firstFree;
 		var = &varList->data[varId].var;
@@ -729,7 +751,7 @@ void VMDelVar(VM* vm, const char* name, uint32_t nameCrc) {
 }
 VMObjID VMGetVar(const VM* vm, const char* name, uint32_t nameCrc) {
 	const VMVarList* varList;
-	size_t varId = FindVarAndList_Const(vm, name, nameCrc, &varList);
+	size_t varId = FindVarAndList((VM*)vm, name, nameCrc, (VMVarList**)&varList);
 	if (varId == (size_t)-1) return VMOBJID_INVAL;
 	return varList->data[varId].var.objId;
 }
@@ -918,7 +940,6 @@ void VMDecObjRef(VM* vm, VMObjID objId) {
 	UnlinkObj(vm, objId);
 }
 
-// REM: Do not CoW empty string or array
 bool VMCatObj(VM* vm, VMCatObjFlags flags, VMObjID dstObjId, VMObjID srcObjId) {
 	// TODO
 	return false;
@@ -1119,38 +1140,103 @@ static inline bool InvalObjCoWRefsWRange(VM* vm, VMObj* obj, size_t start, size_
 	}
 }
 
-static bool Raise(VM* vm, CharBuf* err) {
-	if (vm->scopes.len != 2) {
-		if (!VMPushScope(vm, VMSCOPE_ARGS, NULL)) return false;
-		VMScope* scope = &vm->scopes.data[vm->scopes.len - 1];
-		scope->pc = scope->prog->lblTbl[scope->excLblId];
-		return true;
+static VMObjID SrcLocToObj(VM* vm, const VMProg* prog, size_t srcId) {
+	VMObjID strObjId = VMNewObj(vm, VMOBJ_STR, -1);
+	if (strObjId == VMOBJID_INVAL) return VMOBJID_INVAL;
+	CharBuf* text = &vm->objs.data[strObjId].obj.data.str.text;
+	const VMSrcLoc* loc = &prog->srcTbl[srcId];
+	if (!CBAddStr(text, prog->strTbl + loc->nameOff)) return VMOBJID_INVAL;
+	if (loc->line) {
+		char tmpStr[11]; // FIXME?: Handle possible case of 64-bit unsigned
+		if (!CBAddChar(text, ':')) return VMOBJID_INVAL;
+		int len = sprintf(tmpStr, "%u", loc->line);
+		if (len < 0) return VMOBJID_INVAL;
+		CBAddPartStr(text, tmpStr, len);
+		if (loc->col) {
+			if (!CBAddChar(text, ':')) return VMOBJID_INVAL;
+			len = sprintf(tmpStr, "%u", loc->col);
+			if (len < 0) return VMOBJID_INVAL;
+			CBAddPartStr(text, tmpStr, len);
+		}
 	}
-	VMScope* scope = &vm->scopes.data[vm->scopes.len - 1];
-	size_t frame = scope->frame;
-	size_t frameLen = vm->stack.len - frame;
-	CBAddStrLit(err, "Exception: "); // TODO: Write src loc info
-	VMObj obj;
-	VMViewObj(vm, 0, vm->stack.data[frame], &obj);
-	CBAddPartStr(err, obj.data.str.text.data, obj.data.str.text.len);
-	if (frameLen > 1) {
-		VMViewObj(vm, 0, vm->stack.data[frame + 1], &obj);
-		CBAddStrLit(err, ": ");
-		CBAddPartStr(err, obj.data.str.text.data, obj.data.str.text.len);
+	return strObjId;
+}
+
+static bool RaisePrintExc(VM* vm, VMObjID nameObjId, VMObjID descObjId, VMObjID srcInfoObjId, CharBuf* err) {
+	VMObj obj, srcInfoObj;
+	VMViewObj(vm, 0, srcInfoObjId, &srcInfoObj);
+	VMViewObj(vm, 0, VLB_LAST(srcInfoObj.data.arr.elems), &obj);
+	if (!CBAddStrLit(err, "Exception at ")) return false;
+	if (!CBAddPartStr(err, obj.data.str.text.data, obj.data.str.text.len)) return false;
+	VMViewObj(vm, 0, descObjId, &obj);
+	if (obj.type == VMOBJ_STR) {
+		if (!CBAddStrLit(err, ": ")) return false;
+		if (!CBAddPartStr(err, obj.data.str.text.data, obj.data.str.text.len)) return false;
+	}
+	size_t srcInfoIdx = srcInfoObj.data.arr.elems.len;
+	if (srcInfoIdx > 1) {
+		--srcInfoIdx;
+		while (1) {
+			VMViewObj(vm, 0, srcInfoObj.data.arr.elems.data[srcInfoIdx], &obj);
+			if (!CBAddStrLit(err, "\n  from")) return false;
+			if (!CBAddPartStr(err, obj.data.str.text.data, obj.data.str.text.len)) return false;
+			if (!srcInfoIdx) break;
+			--srcInfoIdx;
+		}
 	}
 	return true;
 }
-bool VMRaise(VM* vm, VMPushFlags flags, size_t ct, const VMObjID* objIds) {
-	for (size_t i = 0; i < ct; ++i) {
-		if (objIds[i] == VMOBJID_INVAL) return false;
+bool VMRaise(VM* vm, VMObjID nameObjId, VMObjID descObjId, size_t dataObjCt, const VMObjID* dataObjIds) {
+	if (nameObjId == VMOBJID_INVAL) return false;
+	if (descObjId == VMOBJID_INVAL && (descObjId = VMNewObj(vm, VMOBJ_NULL)) == VMOBJID_INVAL) return false;
+	for (size_t i = 0; i < dataObjCt; ++i) {
+		if (dataObjIds[i] == VMOBJID_INVAL) return false;
 	}
+	VMObjID srcInfoObjId;
+	{
+		size_t srcIdCt = vm->oldSrcIds.len;
+		size_t progCt = vm->oldProgs.len;
+		size_t srcIdIdx = 0;
+		size_t progIdx = 0;
+		const VMProg* prog;
+		size_t srcId;
+		if ((srcInfoObjId = VMNewObj(vm, VMOBJ_ARR, srcIdCt + 1)) == VMOBJID_INVAL) return false;
+		VMObjID* srcInfoArr = vm->objs.data[srcInfoObjId].obj.data.arr.elems.data;
+		for (size_t i = 0; i < vm->scopes.len; ++i) {
+			VMScopeFlags scopeFlags = vm->scopes.data[i].flags;
+			#ifndef NDEBUG
+			if (!i) scopeFlags |= (VMSCOPE_PROG | VMSCOPE_SRCLOC); // Silence a warning
+			#endif
+			if (scopeFlags & VMSCOPE_PROG) {
+				prog = (progIdx != progCt) ? vm->oldProgs.data[progIdx++].data : vm->prog.data;
+			}
+			if (scopeFlags & VMSCOPE_SRCLOC) {
+				srcId = (srcIdIdx != srcIdCt) ? vm->oldSrcIds.data[srcIdIdx] : vm->srcId;
+				VMObjID srcNameObjId = SrcLocToObj(vm, prog, srcId);
+				if (srcNameObjId == VMOBJID_INVAL) return false;
+				srcInfoArr[srcIdIdx++] = srcNameObjId;
+			}
+		}
+	}
+	VMObjID infoObjId = VMNewObj(vm, VMOBJ_ARR, 2);
+	if (infoObjId == VMOBJID_INVAL) return false;
+	VMObjID* infoArr = vm->objs.data[infoObjId].obj.data.arr.elems.data;
+	infoArr[0] = descObjId;
+	infoArr[1] = srcInfoObjId;
 	while (1) {
-		if (vm->scopes.len == 1) break;
-		VMScope* scope = &vm->scopes.data[vm->scopes.len - 1];
-		if (scope->flags & VMSCOPE_EXC) break;
+		if (vm->scopes.len == 1) {
+			if (RaisePrintExc(vm, nameObjId, descObjId, srcInfoObjId, vm->err)) break;
+			return false;
+		}
+		VMScope* scope = &VLB_LAST(vm->scopes);
+		if (scope->flags & VMSCOPE_EXC) {
+			vm->prog.pc = vm->prog.data->lblTbl[scope->excLblId];
+			break;
+		}
 		if (!VMPopScope(vm)) return false;
 	}
 	if (!VMPushScope(vm, VMSCOPE_FRAME, NULL)) return false;
-	if (VMPushMulti(vm, flags, ct, objIds)) return true;
+	if (!VMPush(vm, VMPUSH_XFER, nameObjId) || !VMPush(vm, VMPUSH_XFER, infoObjId)) return false;
+	if (VMPushMulti(vm, VMPUSH_XFER, dataObjCt, dataObjIds)) return true;
 	return false;
 }

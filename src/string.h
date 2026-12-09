@@ -8,6 +8,11 @@
 
 typedef struct VLB(char) CharBuf;
 
+static inline bool CBAddChar(CharBuf* b, char c) {
+	VLB_ADD(*b, c, 2, 1, return false;);
+	return true;
+}
+
 static inline bool CBAddPartStr(CharBuf* b, const char* s, size_t l) {
     size_t ol = b->len;
 	VLB_EXPANDBY(*b, l, 2, 1, return false;);
