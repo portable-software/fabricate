@@ -1,5 +1,4 @@
-version 0.0.0
-features regex
+version 0.0.0, regex
 phony-default build
 
 PLAT ?= ${platform}

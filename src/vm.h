@@ -1,11 +1,8 @@
 #ifndef FAB_VM_H
 #define FAB_VM_H
 
-// TODO: Figure out scopes and how they will work with return, break, and continue
-
 #include "string.h"
 #include "threading.h"
-#include "stream.h"
 #include "error.h"
 
 #include <stdint.h>
@@ -43,7 +40,6 @@ typedef enum {
 	VMOBJ_NULL,
 	VMOBJ_STR,
 	VMOBJ_ARR,
-	VMOBJ_STREAM,
 	VMOBJ_COW,
 	VMOBJ__LAST = VMOBJ_COW
 } VMObjType;
@@ -51,8 +47,7 @@ typedef struct {
 	VMObjID objId;
 	uint_fast8_t free : 1;
 } VMObjCowSlot;
-typedef struct VMObj VMObj;
-struct VMObj {
+typedef struct {
 	VMObjType type;
 	union {
 		struct {
@@ -64,7 +59,6 @@ struct VMObj {
 			VMObjID freeRet;
 			size_t freeRetIndex;
 		} arr;
-		IOStream* stream;
 		struct {
 			VMObjID objId;
 			size_t start;
@@ -75,7 +69,15 @@ struct VMObj {
 	} data;
 	size_t refCount;
 	VMObjID firstCowId;
-};
+} VMObj;
+typedef struct {
+	VMObjType type;
+	union {
+		char* str;
+		VMObjID* arr;
+	} data;
+	size_t len;
+} VMObjView;
 
 typedef struct {
 	VMObjID objId;
@@ -146,30 +148,30 @@ typedef struct {
 } VMScopeParams;
 
 typedef enum { // TODO: Reorder for cache reasons
-	VMOP_HALT,    // Exit VM
-	VMOP_SCOPE,   // Push a new scope
-	VMOP_END,     // Pop the current scope
-	VMOP_UNWIND,  // Pop multiple scopes
-	VMOP_F2A,     // Frame to args
-	VMOP_JMP,     // Jump
-	VMOP_JNZ,     // Jump if last command output was true
-	VMOP_JZ,      // Jump if last command output was false
-	VMOP_CAT,     // Concat the top elem on the stack to the elem under it
-	VMOP_PUSH,    // Create a new NULL object on the stack
-	VMOP_STR,     // Push a string
-	VMOP_VAR,     // Push a variable
-	VMOP_ARGC,    // Push the argument count
-	VMOP_ARGV,    // Push an argument
-	VMOP_ARGS,    // Push all arguments as an array
-	VMOP_ARR,     // Create an array from elements in the current frame
-	VMOP_COLL,    // Collapse the top object
-	VMOP_EXPAND,  // Expand an array
-	VMOP_INDEX,   // Use the top stack elem (must be str) to index the elem under it
-	VMOP_LEN,     // Get the length of the current object
-	VMOP_SETVAR,  // Set a variable
-	VMOP_SETELEM, // Set an array element in a variable using elems in the current frame as indices
-	VMOP_CALL,    // Call an external function
-	VMOP_SETSRC,  // Set source location ID
+	VMOP_HALT,     // Exit VM
+	VMOP_SCOPE,    // Push a new scope
+	VMOP_END,      // Pop the current scope
+	VMOP_UNWIND,   // Pop multiple scopes
+	VMOP_F2A,      // Frame to args
+	VMOP_JMP,      // Jump
+	VMOP_JNZ,      // Jump if last command output was true
+	VMOP_JZ,       // Jump if last command output was false
+	VMOP_CAT,      // Concat the top elem on the stack to the elem under it
+	VMOP_PUSH,     // Create a new NULL object on the stack
+	VMOP_STR,      // Push a string
+	VMOP_VAR,      // Push a variable
+	VMOP_ARGC,     // Push the argument count
+	VMOP_ARGV,     // Push an argument
+	VMOP_ARGS,     // Push all arguments as an array
+	VMOP_ARR,      // Create an array from elements in the current frame
+	VMOP_COLLAPSE, // Collapse the top object
+	VMOP_EXPAND,   // Expand an array
+	VMOP_INDEX,    // Use the top stack elem (must be str) to index the elem under it
+	VMOP_LEN,      // Get the length of the current object
+	VMOP_SETVAR,   // Set a variable
+	VMOP_SETELEM,  // Set an array element in a variable using elems in the current frame as indices
+	VMOP_CALL,     // Call an external function
+	VMOP_SETSRC,   // Set source location ID
 } VMOpCode;
 typedef struct {
 	uint_fast32_t code : 8;
@@ -226,10 +228,7 @@ typedef enum {
 
 typedef uint_fast8_t VMCatObjFlags;
 enum {
-	VMCATOBJ_ARRCAT = (1U << 0), // Do array concat (if paired with DIRECT, always promote to array)
-	VMCATOBJ_DIRECT = (1U << 1), // If dest is NULL, set dest to src, or if dest is non-NULL, promote it to an array and
-	                             //   append the src obj as an elem
-	VMCATOBJ_XFER   = (1U << 2)  // Transfer ownership of src object
+	VMCATOBJ_ARRCAT = (1U << 0) // Promote dest object to array
 };
 
 typedef uint_fast8_t VMViewObjFlags;
@@ -289,10 +288,10 @@ VMObjID VMNewObj(VM*, VMObjType, ...);
 void VMIncObjRef(VM*, VMObjID);
 void VMDecObjRef(VM*, VMObjID);
 bool VMCatObj(VM*, VMCatObjFlags, VMObjID dest, VMObjID src);
-bool VMCatStrToObj(VM*, VMCatObjFlags, VMObjID, VMObjStrStorType, const char* str, size_t len);
+bool VMCatStrToObj(VM*, VMCatObjFlags, VMObjID, VMObjStrStorType, char* str, size_t len);
 #define VMCatStrLitToObj(V, F, I, S) VMCatStrToObj((V), (F), (I), VMOBJSTRSTOR_STATIC, ("" S), sizeof(S) - 1)
 VMObjID VMDupObj(VM*, VMObjID);
-bool VMViewObj(VM*, VMViewObjFlags, VMObjID, VMObj*);
+bool VMViewObj(VM*, VMViewObjFlags, VMObjID, VMObjView*);
 VMObjType VMGetRealObjType(const VM*, VMObjID);
 bool VMIsObjTruthy(VM*, VMObjID);
 VMObjID VMCollapseObj(VM*, VMObjID);
