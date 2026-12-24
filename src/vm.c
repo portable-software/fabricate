@@ -3,8 +3,6 @@
 #include <stdarg.h>
 #include <ctype.h>
 
-// REM: Exc args MUST at least have $0, and $0 and $1 MUST be strings
-
 static inline void FreeObj(VMObj*);
 static inline void LinkCoWObj(VM*, VMObjID, VMObjID target);
 static inline void LinkCoWObjEx(VM*, VMObjID, VMObjID target);
@@ -214,7 +212,6 @@ bool ExecVM(VM* vm, CharBuf* err) {
 				VLB_ADD(vm->stack, objId, 2, 1, goto fatal;);
 			} break;
 			case VMOP_STR: {
-				// FIXME: Check if VMOBJSTRSTOR_DUP can be turned into VMOBJSTRSTOR_STATIC
 				objId = VMNewObj(vm, VMOBJ_STR, VMOBJSTRSTOR_DUP, data->strTbl + op->opnds.str.dataOff, op->opnds.str.dataLen);
 				goto push;
 			}
