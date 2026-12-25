@@ -19,14 +19,17 @@ else
         OBJDIR := $(OBJDIR)_asan
     endif
 endif
+OBJDIR := $(OBJDIR)/$(PLAT)
 
 SOURCES := $(wildcard $(SRCDIR)/*.c)
 OBJECTS := $(patsubst $(SRCDIR)/%.c,$(OBJDIR)/%.o,$(SOURCES))
 
-BIN := $(OUTDIR)/fabricate
 ifeq ($(PLAT),win32)
-    BIN := $(BIN).exe
+    BIN_SUF := .exe
+else
+    BIN_SUF :=
 endif
+BIN := $(OUTDIR)/fabricate$(BIN_SUF)
 
 CC ?= gcc
 LD := $(CC)
@@ -34,7 +37,7 @@ _CC := $(TOOLCHAIN)$(CC)
 _LD := $(TOOLCHAIN)$(LD)
 
 _CFLAGS := $(CFLAGS) -std=c99 -Wall -Wextra -Wuninitialized -Wundef
-_CPPFLAGS := $(CPPFLAGS)
+_CPPFLAGS := $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 _LDFLAGS := $(LDFLAGS)
 _LDLIBS := $(LDLIBS)
 
@@ -56,7 +59,7 @@ define mkdir
 if [ ! -d '$(1)' ]; then echo 'Creating $(1)/...'; mkdir -p '$(1)'; fi; true
 endef
 define rm
-if [ -f '$(1)' ]; then echo 'Removing $(1)...'; rm -f '$(1)'; fi; true
+if [ -e '$(1)' -o -L '$(1)' ]; then echo 'Removing $(1)...'; rm -f '$(1)'; fi; true
 endef
 define rmdir
 if [ -d '$(1)' ]; then echo 'Removing $(1)/...'; rm -rf '$(1)'; fi; true
@@ -82,7 +85,7 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.c $(call deps,$(SRCDIR)/%.c) | $(OBJDIR)
 $(BIN): $(OBJECTS) | $(OUTDIR)
 	@echo Linking $@...
 	@$(_LD) $(_LDFLAGS) $^ $(_LDLIBS) -o $@
-	-@cd -- $(OUTDIR); [ -e fab ] || ln -s -- fabricate fab
+	-@cd -- $(OUTDIR); [ -e fab$(BIN_SUF) -o -L fab$(BIN_SUF) ] || ln -s -- fabricate$(BIN_SUF) fab$(BIN_SUF)
 	@echo Linked $@
 
 clean:
@@ -90,5 +93,6 @@ clean:
 
 distclean: clean
 	@$(call rm,$(BIN))
+	-@$(call rm,fab$(BIN_SUF))
 
 .PHONY: build clean distclean

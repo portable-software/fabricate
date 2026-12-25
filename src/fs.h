@@ -8,40 +8,52 @@
 #include <stddef.h>
 #include <dirent.h>
 
-typedef uint8_t FileType;
+#ifndef _WIN32
+	#define PATHSEP '/'
+	#define PATHSEPSTR "/"
+	#define isPathSep(c) ((c) == '/')
+#else
+	#define PATHSEP '\\'
+	#define PATHSEPSTR "\\"
+	static inline bool isPathSep(char c) {
+		return (c == '/' || c == '\\');
+	}
+#endif
+
+typedef uint_fast8_t FileType;
 enum {
-	FILETYPE_UNKNOWN,
-	FILETYPE_FILE,
-	FILETYPE_DIR,
-	FILETYPE_SPECIAL
+	FILETYPE_DIR,             // Directory
+	FILETYPE_FILE,            // Regular file
+	FILETYPE_BLOCK,           // Block device
+	FILETYPE_CHAR,            // Character device
+	FILETYPE_FIFO,            // Named pipe (FIFO)
+	FILETYPE_SOCKET,          // UNIX domain socket
+	FILETYPE_UNKNOWN = 0x0FU, // Unknown
+
+	FILETYPE_ISLINK    = (1U << 4), // Is symbolic link
+	FILETYPE_ISSPECIAL = (1U << 5), // Is not a regular file
+	FILETYPE_ISHIDDEN  = (1U << 6), // Is hidden
+
+	FILETYPEMASK_TYPE  = 0x0FU,
+	FILETYPEMASK_FLAGS = 0xF0U
 };
 
 typedef struct {
-	char* name;
+	char* name;    // Must always be first field
 	FileType type;
-} FileInfo;
+} LsEntry;
 
-typedef struct {
-	struct VLB(char) path;
-	FileInfo current;
-	#ifndef _WIN32
-		DIR* dir;
-	#else
-		WIN32_FIND_DATA find;
-		HANDLE file;
-		bool first;
-	#endif
-} LsState;
+typedef struct LsState LsState;
 
 FileType ProbeFileType(const char* name); // Windows already has GetFileType
-bool ProbeFileInfo(const char* name, FileInfo*);
+bool ProbeFileInfo(const char* name, LsEntry*);
 
-bool BeginLs(const char* path, LsState*);
-const FileInfo* ReadLs(LsState*);
+bool BeginLs(LsState*, const char* path);
+const LsEntry* ReadLs(LsState*);
 void EndLs(LsState*);
 
-FileInfo* Ls(const char* path, const char* wildcard, bool excldDirs, size_t* count);
-void FreeLs(FileInfo*);
+LsEntry* Ls(const char* path, const char* wildcard, bool excldDirs, size_t* count);
+void FreeLs(LsEntry*);
 
 bool MkDir(const char* path);
 

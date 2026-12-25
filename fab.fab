@@ -41,7 +41,7 @@ if ${eq $PLAT, win32} {
 }
 
 CFLAGS += -std=c99 -Wall -Wextra -Wuninitialized -Wundef
-CPPFLAGS += ()
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 LDFLAGS += ()
 LDLIBS += ()
 if ${not-eq $DEBUG, y} {
@@ -87,4 +87,4 @@ rule $BIN, require $OBJECTS, create $OUTDIR {
 }
 
 phony-rule clean {rmdir $OBJDIR}
-phony-rule distclean, phony+async clean {rm $BIN}
+phony-rule distclean, phony+async clean {rm $BIN $OUTDIR/fab$BIN_SUF}

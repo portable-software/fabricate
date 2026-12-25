@@ -30,6 +30,6 @@ static inline bool CBNullTerm(CharBuf* b) {
 
 char* DupStr(const char* str);
 
-bool MatchWildcard(const char* pat, const char* text);
+bool MatchWildcard(const char* wildcard, const char* str);
 
 #endif

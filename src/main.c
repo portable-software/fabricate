@@ -22,15 +22,28 @@ static int ParseOptions(int argc, char** argv) {
 	return 0;
 }
 
-static int UseFirstFabFile_Cmp(const void* a, const void* b) {
-	return strcmp(((const FileInfo*)a)->name, ((const FileInfo*)b)->name);
-}
 static int UseFirstFabFile(void) {
 	size_t count;
-	FileInfo* ls = Ls(".", "*.fab", true, &count);
+	#if 0
+		puts("LS");
+	#endif
+	LsEntry* ls = Ls(".", "*.fab", true, &count);
 	if (!count) {PUTERR_LIT(NOFAB); return 1;}
 	if (count == (size_t)-1) {PUTERR_LIT(INT); return 2;}
-	qsort(ls, count, sizeof(*ls), UseFirstFabFile_Cmp);
+	#if 0
+		for (size_t i = 0; i < count; ++i) {
+			LsEntry* ent = &ls[i];
+			printf(
+				"    [%c%c%c%c] %s\n",
+				"DFBCPS??????????"[ent->type & FILETYPEMASK_TYPE],
+				(ent->type & FILETYPE_ISLINK)    ? 'L' : '-',
+				(ent->type & FILETYPE_ISSPECIAL) ? 'S' : '-',
+				(ent->type & FILETYPE_ISHIDDEN)  ? 'H' : '-',
+				ent->name
+			);
+		}
+	#endif
+	qsort(ls, count, sizeof(*ls), (void*)strcmp);
 	filename = DupStr(ls[0].name);
 	FreeLs(ls);
 	return 0;
