@@ -6,18 +6,24 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
-#include <dirent.h>
 
 #ifndef _WIN32
+	#include <unistd.h>
+	#include <dirent.h>
 	#define PATHSEP '/'
 	#define PATHSEPSTR "/"
-	#define isPathSep(c) ((c) == '/')
+	#define IsPathSep(C) ((C) == '/')
+	#define ChDir(D) (!chdir(D))
 #else
+	#include <windows.h>
+	#include <direct.h>
 	#define PATHSEP '\\'
 	#define PATHSEPSTR "\\"
-	static inline bool isPathSep(char c) {
+	static inline bool IsPathSep(char c) {
 		return (c == '/' || c == '\\');
 	}
+	// Using _chdir instead of SetCurrentDirectory because errno
+	#define ChDir(D) (!_chdir(D))
 #endif
 
 typedef enum {

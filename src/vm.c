@@ -2,6 +2,7 @@
 
 #include <stdarg.h>
 #include <ctype.h>
+#include <stdio.h>
 
 static inline void FreeObj(VMObj*);
 static inline void LinkCoWObj(VM*, VMObjID, VMObjID target);

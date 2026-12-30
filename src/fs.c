@@ -3,12 +3,9 @@
 #include "util.h"
 
 #ifndef _WIN32
-	#include <dirent.h>
-	#include <unistd.h>
 	#include <sys/types.h>
 	#include <sys/stat.h>
 #else
-	#include <windows.h>
 	#ifndef IO_REPARSE_TAG_LX_BLK
 		#define IO_REPARSE_TAG_LX_BLK (0x80000026U)
 	#endif
