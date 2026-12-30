@@ -144,7 +144,7 @@ void EndLs(LsState* ls) {
 	#endif
 }
 
-LsEntry* Ls(const char* path, const char* wildcard, bool excldDirs, size_t* ctOut) {
+LsEntry* Ls(LsFlags flags, const char* path, const char* wcStr, size_t* ctOut) {
 	LsState ls;
 	if (!BeginLs(&ls, path)) goto fatal;
 
@@ -155,11 +155,22 @@ LsEntry* Ls(const char* path, const char* wildcard, bool excldDirs, size_t* ctOu
 	files.len = 1;
 	files.size = 1;
 
+	CharBuf wildcard;
+	if (wcStr) {
+		wildcard.data = (char*)wcStr;
+		wildcard.len = strlen(wcStr);
+	}
+
 	while (1) {
 		const LsEntry* file = ReadLs(&ls);
 		if (!file) break;
-		if (excldDirs && (file->type & FILETYPEMASK_TYPE) == FILETYPE_DIR) continue;
-		if (wildcard && !MatchWildcard(wildcard, file->name)) continue;
+		if ((flags & LS_EXCLDIRS) && (file->type & FILETYPEMASK_TYPE) == FILETYPE_DIR) continue;
+		if (wcStr) {
+			CharBuf fileName;
+			fileName.data = file->name;
+			fileName.len = strlen(file->name);
+			if (!MatchWildcard(&wildcard, &fileName, !!(flags & LS_WCICASE))) continue;
+		}
 
 		LsEntry* nextPtr;
 		VLB_NEXTPTR(files, nextPtr, 2, 1, goto fatal3;);

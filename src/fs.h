@@ -20,6 +20,11 @@
 	}
 #endif
 
+typedef enum {
+	LS_EXCLDIRS = (1U << 0), // Exclude directories
+	LS_WCICASE  = (1U << 1), // Case insensitive wildcard
+} LsFlags;
+
 typedef uint_fast8_t FileType;
 enum {
 	FILETYPE_DIR,             // Directory
@@ -52,7 +57,7 @@ bool BeginLs(LsState*, const char* path);
 const LsEntry* ReadLs(LsState*);
 void EndLs(LsState*);
 
-LsEntry* Ls(const char* path, const char* wildcard, bool excldDirs, size_t* count);
+LsEntry* Ls(LsFlags, const char* path, const char* wildcard, size_t* count);
 void FreeLs(LsEntry*);
 
 bool MkDir(const char* path);

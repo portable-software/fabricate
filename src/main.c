@@ -27,7 +27,7 @@ static int UseFirstFabFile(void) {
 	#if 0
 		puts("LS");
 	#endif
-	LsEntry* ls = Ls(".", "*.fab", true, &count);
+	LsEntry* ls = Ls(LS_EXCLDIRS | LS_WCICASE, ".", "*.fab", &count);
 	if (!count) {PUTERR_LIT(NOFAB); return 1;}
 	if (count == (size_t)-1) {PUTERR_LIT(INT); return 2;}
 	#if 0
