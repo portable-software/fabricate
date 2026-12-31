@@ -66,8 +66,8 @@ static Option options[] = {
 	DECLOPT_N('J', "", "Disable jobs (equivalent to -j 1)", OptNoJobs),
 	DECLOPT_S('k', "keep-going", "Keep going if a recipe fails", opt.keepGoing),
 	DECLOPT_1('P', "phony-target", "NAME", "Specify a phony target", OptItem, TOPTR(ITEM_PHONYTGT)),
-	DECLOPT_0('q', "question", "Run no recipe; exit status says if up to date", OptQuestion, TOPTR(1)),
-	DECLOPT_0('Q', "question-targets", "Same as -q but only for the specified targets", OptQuestion, TOPTR(2)),
+	DECLOPT_0('q', "question", "Only check if the targets are up to date", OptQuestion, TOPTR(1)),
+	DECLOPT_0('Q', "question-all", "Check if all recipes are up to date", OptQuestion, TOPTR(2)),
 	DECLOPT_1('s', "set", "EXPR", "Set a variable before executing the build file", OptItem, TOPTR(ITEM_SET)),
 	DECLOPT_1('t', "target", "NAME", "Specify a target", OptItem, TOPTR(ITEM_AUTOTGT)),
 	DECLOPT_1('T', "file-target", "FILE", "Specify a file target", OptItem, TOPTR(ITEM_FILETGT)),
@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
 static void ShowHelp(void) {
 	printf(
 		"Usage: %s %s\n" "Options:\n",
-		argv0, "[OPTIONS] {TARGET|ASSIGNMENT}..."
+		argv0, "[OPTIONS] [TARGET|ASSIGNMENT]..."
 	);
 	PrintOptsEz(options);
 }
